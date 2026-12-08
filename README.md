@@ -259,6 +259,97 @@ When `isAvailable()` returns `false`:
 - `find(id)` reads directly from the shared store
 - correctness is preferred over cache speed
 
+## Session Cache Metrics
+
+The default `SyncSessionService` exposes cumulative, per-instance cache and lifecycle statistics with either the Local or DataSource store.
+
+```java
+SessionMetricsProvider metrics = sessionService.getMetricsProvider();
+if (metrics != null) {
+    SessionStats stats = metrics.getStats();
+}
+```
+
+Both types are in `pers.clare.session.metrics`. A custom `SyncSessionService` can return `null` from `getMetricsProvider()`.
+
+| `SessionStats` methods | What they measure |
+| --- | --- |
+| `getHitCount()`, `getMissCount()` | Each `find(id)` with a non-null ID counts once. A valid local session is a hit. A lookup that reaches the store or is short-circuited by a known missing ID is a miss. Store failures and fallback when the event bus is unavailable also count as misses. |
+| `getPutCount()`, `getCreateCount()` | New sessions added to the local cache by `create()`. Both methods return the same count. |
+| `getRefreshCount()` | Successful store writes by `refresh()` when it inserts a new session or updates a changed session. |
+| `getInvalidateCount()` | Sessions explicitly removed from the store by the current instance, including individual removals through `invalidateByUsername()`. |
+| `getEvictCount()` | Cached sessions removed by explicit or received invalidation, or when an update finds that a session is gone from the store. Expiration is excluded. |
+| `getClearCount()` | Incoming `CLEAR` events handled for individual session IDs, including events for IDs absent from the local cache. The node ignores echoes of its own events. |
+| `getRequestCount()`, `getHitRate()`, `getMissRate()` | Hits plus misses and their respective shares, from `0.0` to `1.0`. Both rates start at `0.0`. |
+
+### Export to Prometheus with Spring Boot Actuator
+
+Add `spring-boot-starter-actuator` and `micrometer-registry-prometheus` to the application. Put this configuration in the application's component scan. Each counter reads the latest snapshot when sampled.
+
+```java
+import io.micrometer.core.instrument.FunctionCounter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.binder.MeterBinder;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import pers.clare.session.metrics.SessionMetricsProvider;
+import pers.clare.session.service.SyncSessionService;
+
+@Configuration(proxyBeanMethods = false)
+public class SyncSessionMetricsConfiguration {
+    @Bean
+    public MeterBinder syncSessionMetrics(SyncSessionService<?> sessionService) {
+        return registry -> {
+            SessionMetricsProvider metrics = sessionService.getMetricsProvider();
+            if (metrics == null) {
+                return;
+            }
+
+            var cacheAvailability = metrics.getCacheAvailability();
+            if (cacheAvailability != null) {
+                Gauge.builder("sync.session.cache.available", cacheAvailability, check -> check.getAsBoolean() ? 1 : 0)
+                        .strongReference(true).register(registry);
+            }
+
+            FunctionCounter.builder("sync.session.cache.requests", metrics, p -> p.getStats().getHitCount())
+                    .tag("result", "hit").register(registry);
+            FunctionCounter.builder("sync.session.cache.requests", metrics, p -> p.getStats().getMissCount())
+                    .tag("result", "miss").register(registry);
+            FunctionCounter.builder("sync.session.cache.puts", metrics, p -> p.getStats().getPutCount())
+                    .register(registry);
+            FunctionCounter.builder("sync.session.cache.evictions", metrics, p -> p.getStats().getEvictCount())
+                    .register(registry);
+            FunctionCounter.builder("sync.session.cache.clears", metrics, p -> p.getStats().getClearCount())
+                    .register(registry);
+            FunctionCounter.builder("sync.session.create", metrics, p -> p.getStats().getCreateCount())
+                    .register(registry);
+            FunctionCounter.builder("sync.session.refresh", metrics, p -> p.getStats().getRefreshCount())
+                    .register(registry);
+            FunctionCounter.builder("sync.session.invalidate", metrics, p -> p.getStats().getInvalidateCount())
+                    .register(registry);
+        };
+    }
+}
+```
+
+Expose the endpoint in `application.properties`.
+
+```properties
+management.endpoints.web.exposure.include=health,prometheus
+```
+
+After exercising the session cache, check `/actuator/prometheus` for `sync_session_cache_requests_total` with `result="hit"` and `result="miss"`. The endpoint also reports `sync_session_cache_puts_total`, `sync_session_cache_evictions_total`, and `sync_session_cache_clears_total`.
+
+The `sync_session_cache_available` gauge is `1` when the instance can use its local Session cache for lookups, and `0` when lookups bypass that cache because its event service is unavailable. An instance with no event service configured reports `1`.
+
+The lifecycle counters are `sync_session_create_total`, `sync_session_refresh_total`, and `sync_session_invalidate_total`.
+
+### Maintenance job metrics
+
+`SessionMetricsProvider.getMaintenanceStats()` exposes the running flag, last start, completion and success timestamps, and the last successful time of each stage. Timestamps are epoch milliseconds and start at zero. `flushedSessions()` and `expiredSessionsDeleted()` sum the counts returned by successfully completed stages.
+
+Register a `SessionMaintenanceObserver` bean to receive one duration sample per attempted job or stage. Each sample provides the task, success flag, and duration in nanoseconds. The scheduler runs `FLUSH_ACCESS_TIME` first and `PURGE_EXPIRED` second. If the first stage throws, the job and the attempted stage report failure, and the purge retains its previous state. A successful empty stage still advances its success timestamp.
+
 ## Configuration Reference
 
 ```yaml

@@ -8,6 +8,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import pers.clare.session.configuration.SyncSessionProperties;
 import pers.clare.session.constant.EventType;
 import pers.clare.session.exception.SyncSessionException;
+import pers.clare.session.metrics.SessionMaintenanceObserver;
+import pers.clare.session.metrics.SessionMaintenanceObserver.Task;
+import pers.clare.session.metrics.SessionMetricsProvider;
 import pers.clare.session.util.SessionUtil;
 
 import java.sql.SQLException;
@@ -15,6 +18,7 @@ import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.function.LongSupplier;
 
 @Slf4j
 public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionInvalidateServiceImpl<T> implements SyncSessionService<T>, InitializingBean, DisposableBean {
@@ -24,8 +28,13 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
     protected final ConcurrentMap<String, Long> clearEventEchoGuardMap = new ConcurrentHashMap<>();
     protected final ConcurrentMap<String, Long> invalidateEventEchoGuardMap = new ConcurrentHashMap<>();
 
+    private final SessionMetricsCollector metrics = new SessionMetricsCollector(this::isCacheAvailable);
+
     @Setter(onMethod_ = {@Autowired})
     protected SyncSessionProperties properties;
+
+    @Setter(onMethod_ = {@Autowired(required = false)})
+    private SessionMaintenanceObserver maintenanceObserver;
 
     // refresh session to storage interval
     private long updateInterval;
@@ -67,7 +76,7 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
         log.debug("Session executor shutdown complete.");
     }
 
-    private boolean isAvailable() {
+    private boolean isCacheAvailable() {
         return sessionEventService == null || sessionEventService.isAvailable();
     }
 
@@ -77,19 +86,29 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
         session.service = this;
     }
 
+    @Override
+    public SessionMetricsProvider getMetricsProvider() {
+        return metrics;
+    }
+
     public T find(String id) {
         if (id == null) return null;
         if (missingSessionCacheMap.containsKey(id)) {
+            metrics.recordMiss();
             log.debug("session {} not exists", id);
             return null;
         }
         T session;
-        if (isAvailable()) {
+        if (isCacheAvailable()) {
             session = findFromLocal(id);
             if (session == null) {
+                metrics.recordMiss();
                 session = sessions.computeIfAbsent(id, this::findFromStore);
+            } else {
+                metrics.recordHit();
             }
         } else {
+            metrics.recordMiss();
             session = findFromStore(id);
         }
         if (session == null) {
@@ -133,6 +152,7 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
             session.id = SessionUtil.generateId();
             init(session);
             sessions.put(session.id, session);
+            metrics.recordPut();
             return session;
         } catch (Exception e) {
             throw new SyncSessionException(e);
@@ -143,10 +163,12 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
         if (session == null) return;
         if (session.isNew) {
             doInsert(session, 0);
+            metrics.recordRefresh();
             session.setAsUpdated();
         } else if (session.changed) {
             int count = store.update(session);
             if (count > 0) {
+                metrics.recordRefresh();
                 clearEvent(session.id);
                 session.setAsUpdated();
             } else {
@@ -208,25 +230,57 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
         invalidateHandle(id);
         int count = store.delete(id);
         if (count > 0) {
+            metrics.recordInvalidate();
             invalidateEvent(id);
         }
     }
 
     protected void batchJob() {
+        long now = System.currentTimeMillis();
+        long started = System.nanoTime();
+        metrics.startJob(now);
+        boolean success = false;
         try {
-            batchJob(System.currentTimeMillis());
+            batchJob(now);
+            success = true;
         } catch (Exception e) {
             log.error(e.getMessage(), e);
+        } finally {
+            metrics.completeJob(System.currentTimeMillis(), success);
+            recordMaintenanceDuration(Task.JOB, success, started);
         }
     }
 
     protected void batchJob(long now) {
-        long t = System.currentTimeMillis();
-        int updateCount = batchUpdate(now);
-        log.debug("updated: {} [{}ms]", updateCount, (System.currentTimeMillis() - t));
-        t = System.currentTimeMillis();
-        long invalidateCount = batchInvalidate(now);
-        log.debug("invalidated: {} [{}ms]", invalidateCount, System.currentTimeMillis() - t);
+        runMaintenanceTask(Task.FLUSH_ACCESS_TIME, () -> batchUpdate(now), metrics::completeAccessTimeFlush);
+        runMaintenanceTask(Task.PURGE_EXPIRED, () -> batchInvalidate(now), metrics::completeExpiredPurge);
+    }
+
+    private void runMaintenanceTask(Task task, LongSupplier work, LongBiConsumer onSuccess) {
+        long started = System.nanoTime();
+        boolean success = false;
+        try {
+            long count = work.getAsLong();
+            onSuccess.accept(System.currentTimeMillis(), count);
+            success = true;
+            log.debug("{}: {} [{}ms]", task, count, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        } finally {
+            recordMaintenanceDuration(task, success, started);
+        }
+    }
+
+    private void recordMaintenanceDuration(Task task, boolean success, long started) {
+        if (maintenanceObserver == null) return;
+        try {
+            maintenanceObserver.record(task, success, System.nanoTime() - started);
+        } catch (RuntimeException e) {
+            log.warn("Failed to record session maintenance duration for {}", task, e);
+        }
+    }
+
+    @FunctionalInterface
+    private interface LongBiConsumer {
+        void accept(long time, long count);
     }
 
     protected long batchInvalidate(long now) {
@@ -324,6 +378,7 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
 
     private void clearHandle(String id) {
         sessions.remove(id);
+        metrics.recordClear();
     }
 
     private void invalidateHandle(String id) {
@@ -331,6 +386,7 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
         T session = sessions.remove(id);
         if (session != null) {
             session.valid = false;
+            metrics.recordEvict();
         }
     }
 }

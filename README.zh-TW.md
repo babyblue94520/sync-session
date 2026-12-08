@@ -259,6 +259,51 @@ sequenceDiagram
 - `find(id)` 會直接查共享 store
 - 系統優先保證正確性，而不是快取速度
 
+## Session 快取指標
+
+預設的 `SyncSessionService` 提供每個應用程式實例的 Session 快取與生命週期累計統計，適用於 Local 和 DataSource 儲存模式。
+
+```java
+SessionMetricsProvider metrics = sessionService.getMetricsProvider();
+if (metrics != null) {
+    SessionStats stats = metrics.getStats();
+}
+```
+
+這兩個型別位於 `pers.clare.session.metrics`。自訂 `SyncSessionService` 的 `getMetricsProvider()` 可以回傳 `null`。
+
+| `SessionStats` 方法 | 計數語意 |
+| --- | --- |
+| `getHitCount()`、`getMissCount()` | 每次傳入非 `null` ID 的 `find(id)` 計數一次。從本地快取取得有效 Session 算命中。查詢儲存層，或因已知 ID 不存在而直接回傳，都算未命中。儲存層查詢失敗及事件服務不可用時的回退也算未命中。 |
+| `getPutCount()`、`getCreateCount()` | 透過 `create()` 加入本地快取的新 Session 數。兩個方法回傳相同的計數。 |
+| `getRefreshCount()` | `refresh()` 成功將新建或變更的 Session 寫入儲存層的次數。 |
+| `getInvalidateCount()` | 本實例主動從儲存層移除的 Session 數，包含 `invalidateByUsername()` 逐筆移除的 Session。 |
+| `getEvictCount()` | 主動失效、收到失效事件，或更新時發現儲存層已無該筆資料，而從本地快取移除的 Session 數。自然到期另外處理。 |
+| `getClearCount()` | 處理跨節點 `CLEAR` 事件的次數，每個事件對應一個 Session ID。本地原本沒有該筆快取時也會計數。節點會忽略自己送出後收到的回傳事件。 |
+| `getRequestCount()`、`getHitRate()`、`getMissRate()` | 命中與未命中的總和及各自所占的比例，範圍為 `0.0` 到 `1.0`。首次查詢前，兩個比例皆為 `0.0`。 |
+
+### 透過 Spring Boot Actuator 匯出到 Prometheus
+
+在應用程式加入 `spring-boot-starter-actuator` 與 `micrometer-registry-prometheus`，再把組態類別加到應用程式的元件掃描範圍。每次取樣會讀取最新快照。[Micrometer `MeterBinder` 範例](README.md#export-to-prometheus-with-spring-boot-actuator)
+
+在 `application.properties` 開放端點。
+
+```properties
+management.endpoints.web.exposure.include=health,prometheus
+```
+
+操作 Session 後，可在 `/actuator/prometheus` 查看 `sync_session_cache_requests_total` 的 `result="hit"` 與 `result="miss"`，以及 `sync_session_cache_puts_total`、`sync_session_cache_evictions_total`、`sync_session_cache_clears_total`。
+
+`sync_session_cache_available` 為 `1` 時，實例查詢 Session 可使用本地快取。為 `0` 時，事件服務不可用，Session 查詢會略過本地有效 Session 快取。未設定事件服務的實例回報 `1`。
+
+生命週期指標為 `sync_session_create_total`、`sync_session_refresh_total` 和 `sync_session_invalidate_total`。
+
+### 維護 Job 指標
+
+`SessionMetricsProvider.getMaintenanceStats()` 可讀取 Job 是否執行中、最近開始／結束／成功時間，以及各階段最近成功時間。時間使用 epoch 毫秒，首次執行前為 `0`。`flushedSessions()` 和 `expiredSessionsDeleted()` 累計成功結束的階段所回傳的處理筆數。
+
+應用程式可提供 `SessionMaintenanceObserver` Bean，取得每次 Job 或階段的任務名稱、成功狀態及奈秒耗時。Job 先執行 `FLUSH_ACCESS_TIME`，再執行 `PURGE_EXPIRED`。若寫回階段拋錯，該階段與 Job 會回報失敗，清理保留上次的狀態。階段成功結束時，即使這次處理零筆，也會更新最近成功時間。
+
 ## 設定參考
 
 ```yaml
