@@ -5,7 +5,7 @@
 
     <groupId>io.github.babyblue94520</groupId>
     <artifactId>sync-session</artifactId>
-    <version>3.0.0-RELEASE</version>
+    <version>3.1.0-RELEASE</version>
     <name>sync-session</name>
     <description>Distributed HTTP session management for Spring Boot applications.</description>
     <packaging>jar</packaging>
@@ -240,7 +240,7 @@
                                 </goals>
                                 <configuration>
                                     <sourceDirectory>${project.basedir}/src/main/java</sourceDirectory>
-                                    <outputDirectory>${project.build.directory}/generated-sources/delombok</outputDirectory>
+                                    <outputDirectory>${project.build.directory}/javadoc-sources</outputDirectory>
                                     <addOutputDirectory>false</addOutputDirectory>
                                     <encoding>${project.build.sourceEncoding}</encoding>
                                 </configuration>
@@ -252,7 +252,7 @@
                         <artifactId>maven-javadoc-plugin</artifactId>
                         <version>${maven-javadoc-plugin.version}</version>
                         <configuration>
-                            <sourcepath>${project.build.directory}/generated-sources/delombok</sourcepath>
+                            <sourcepath>${project.build.directory}/javadoc-sources</sourcepath>
                         </configuration>
                         <executions>
                             <execution>
