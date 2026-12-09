@@ -162,34 +162,20 @@ class ClusterInvalidateSmokeTest {
                 .params(Map.of("username", username, "includeSessionId", true))
                 .method(URLRequestMethod.POST)
                 .go();
-        CreatedSession createdSession = parseCreatedSession(cookieManager, port, response.getBody());
+        CreatedSession createdSession = parseCreatedSession(cookieManager, response.getBody());
         assertTrue(sessionExistsInStore(createdSession.sessionId()),
                 () -> "created session is not persisted, sessionId=" + createdSession.sessionId() + ", port=" + port);
         return createdSession;
     }
 
-    private CreatedSession parseCreatedSession(CookieManager cookieManager, int port, String body) {
+    private CreatedSession parseCreatedSession(CookieManager cookieManager, String body) {
         int separator = body == null ? -1 : body.indexOf(':');
         if (separator < 1) {
             return new CreatedSession(extractSessionId(cookieManager), body);
         }
         String sessionId = body.substring(0, separator);
-        ensureCookie(cookieManager, port, sessionId);
+        assertEquals(sessionId, extractSessionId(cookieManager), "response must set the new session cookie");
         return new CreatedSession(sessionId, body.substring(separator + 1));
-    }
-
-    private void ensureCookie(CookieManager cookieManager, int port, String sessionId) {
-        if (sessionId == null || sessionId.isBlank()) {
-            return;
-        }
-        boolean exists = cookieManager.getCookieStore().getCookies().stream()
-                .anyMatch(cookie -> "SSESSIONID".equalsIgnoreCase(cookie.getName()) && sessionId.equals(cookie.getValue()));
-        if (exists) {
-            return;
-        }
-        HttpCookie cookie = new HttpCookie("SSESSIONID", sessionId);
-        cookie.setPath("/");
-        cookieManager.getCookieStore().add(URI.create(url(port, "")), cookie);
     }
 
     private String getToken(CookieManager cookieManager, int port) {

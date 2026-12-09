@@ -30,7 +30,7 @@ abstract class AbstractSingleNodeTransportTest {
 
     protected abstract void captureSession(URLResponse<String> response);
 
-    protected abstract void storeSessionId(String sessionId);
+    protected abstract String receivedSessionId();
 
     @BeforeAll
     void beforeAll() {
@@ -98,10 +98,9 @@ abstract class AbstractSingleNodeTransportTest {
         params.put("includeSessionId", true);
         String created = result("", URLRequestMethod.POST, params);
         int separator = created == null ? -1 : created.indexOf(':');
-        if (separator < 1) {
-            return created;
-        }
-        storeSessionId(created.substring(0, separator));
+        assertTrue(separator > 0, "response body must contain the session ID and token");
+        assertEquals(created.substring(0, separator), receivedSessionId(),
+                "response must transmit the new session ID");
         return created.substring(separator + 1);
     }
 

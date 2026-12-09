@@ -5,6 +5,7 @@ import pers.clare.urlrequest.URLRequest;
 import pers.clare.urlrequest.URLResponse;
 
 import java.net.CookieManager;
+import java.net.HttpCookie;
 
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 
@@ -12,7 +13,6 @@ import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 class SessionCookieTransportTest extends AbstractSingleNodeTransportTest {
 
     private CookieManager cookieManager;
-    private String sessionId;
 
     @Override
     protected String[] extraArgs() {
@@ -22,16 +22,11 @@ class SessionCookieTransportTest extends AbstractSingleNodeTransportTest {
     @Override
     protected void resetClientState() {
         cookieManager = new CookieManager();
-        sessionId = null;
     }
 
     @Override
     protected URLRequest<String> applySession(URLRequest<String> request) {
-        request.cookieManager(cookieManager);
-        if (sessionId != null) {
-            request.header("Cookie", "SSESSIONID=" + sessionId);
-        }
-        return request;
+        return request.cookieManager(cookieManager);
     }
 
     @Override
@@ -39,7 +34,11 @@ class SessionCookieTransportTest extends AbstractSingleNodeTransportTest {
     }
 
     @Override
-    protected void storeSessionId(String sessionId) {
-        this.sessionId = sessionId;
+    protected String receivedSessionId() {
+        return cookieManager.getCookieStore().getCookies().stream()
+                .filter(cookie -> "SSESSIONID".equalsIgnoreCase(cookie.getName()))
+                .map(HttpCookie::getValue)
+                .findFirst()
+                .orElse(null);
     }
 }

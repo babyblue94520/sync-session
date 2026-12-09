@@ -40,7 +40,7 @@ class SessionHeaderTransportTest extends AbstractSingleNodeTransportTest {
     }
 
     @Override
-    protected void storeSessionId(String sessionId) {
-        this.sessionId = sessionId;
+    protected String receivedSessionId() {
+        return sessionId;
     }
 }

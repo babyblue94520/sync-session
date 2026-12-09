@@ -4,15 +4,19 @@ import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.WriteListener;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpServletResponseWrapper;
+import org.springframework.http.HttpHeaders;
 import pers.clare.session.SyncSessionRequestContext;
 
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.nio.ByteBuffer;
+import java.util.Objects;
 
 public class CommitAwareResponseWrapper extends HttpServletResponseWrapper {
 
     private final SyncSessionRequestContext<?> sessionContext;
     private boolean invoked = false;
+    private long bytesWritten;
 
     private PrintWriter writer;
     private ServletOutputStream outputStream;
@@ -32,6 +36,44 @@ public class CommitAwareResponseWrapper extends HttpServletResponseWrapper {
 
     public void refreshSessionIfNecessary() {
         beforeCommit();
+    }
+
+    private void beforeWrite(int length) {
+        if (invoked || length == 0) {
+            return;
+        }
+        bytesWritten += length;
+        // A write can commit the response when it reaches the buffer size or Content-Length.
+        if (bytesWritten >= getBufferSize() || bytesWritten >= contentLength()) {
+            beforeCommit();
+        }
+    }
+
+    private long contentLength() {
+        String header = getHeader(HttpHeaders.CONTENT_LENGTH);
+        if (header != null) {
+            try {
+                long length = Long.parseLong(header);
+                if (length >= 0) {
+                    return length;
+                }
+            } catch (NumberFormatException ignored) {
+                // An invalid length does not provide a commit boundary.
+            }
+        }
+        return Long.MAX_VALUE;
+    }
+
+    @Override
+    public void resetBuffer() {
+        super.resetBuffer();
+        bytesWritten = 0;
+    }
+
+    @Override
+    public void reset() {
+        super.reset();
+        bytesWritten = 0;
     }
 
     @Override
@@ -87,7 +129,21 @@ public class CommitAwareResponseWrapper extends HttpServletResponseWrapper {
 
                 @Override
                 public void write(int b) throws IOException {
+                    beforeWrite(1);
                     delegate.write(b);
+                }
+
+                @Override
+                public void write(byte[] bytes, int offset, int length) throws IOException {
+                    Objects.checkFromIndexSize(offset, length, bytes.length);
+                    beforeWrite(length);
+                    delegate.write(bytes, offset, length);
+                }
+
+                @Override
+                public void write(ByteBuffer bytes) throws IOException {
+                    beforeWrite(bytes.remaining());
+                    delegate.write(bytes);
                 }
 
                 @Override
