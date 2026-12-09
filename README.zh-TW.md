@@ -28,16 +28,18 @@ Sync Session 是一個給 Spring Boot 使用的共享 Session 管理解決方案
 ## 需求
 
 - Java 17+
-- Spring Boot 3+
+- Spring Boot 4.2.x（Servlet 6.1+）
 - Database：MySQL / H2 / PostgreSQL
 
 ## 加入依賴
+
+先用 `./mvnw install`（Windows 使用 `.\mvnw.cmd install`）將此開發版本安裝到本機 Maven 儲存庫。
 
 ```xml
 <dependency>
   <groupId>io.github.babyblue94520</groupId>
   <artifactId>sync-session</artifactId>
-  <version>3.0.0-RELEASE</version>
+  <version>4.0.0-RELEASE</version>
 </dependency>
 ```
 

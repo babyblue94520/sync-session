@@ -5,7 +5,7 @@
 
     <groupId>io.github.babyblue94520</groupId>
     <artifactId>sync-session</artifactId>
-    <version>3.1.0-RELEASE</version>
+    <version>4.0.0-RELEASE</version>
     <name>sync-session</name>
     <description>Distributed HTTP session management for Spring Boot applications.</description>
     <packaging>jar</packaging>
@@ -41,7 +41,7 @@
         <java.version>17</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-        <spring-boot.version>3.0.0</spring-boot.version>
+        <spring-boot.version>4.2.0</spring-boot.version>
         <uuid-creator.version>6.1.1</uuid-creator.version>
         <lombok.version>1.18.46</lombok.version>
         <maven.compiler.source>${java.version}</maven.compiler.source>
@@ -94,6 +94,7 @@
             <groupId>org.springframework</groupId>
             <artifactId>spring-jdbc</artifactId>
         </dependency>
+        <!-- Keep the Jackson 2 mapper for the persisted session format and JsonUtil API. -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
@@ -140,7 +141,7 @@
 
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-web</artifactId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -186,6 +187,7 @@
                 <configuration>
                     <release>${maven.compiler.release}</release>
                     <encoding>${project.build.sourceEncoding}</encoding>
+                    <parameters>true</parameters>
                     <annotationProcessorPaths>
                         <path>
                             <groupId>org.projectlombok</groupId>

@@ -28,16 +28,18 @@ This prevents an internal service-to-service protocol from becoming an implicit 
 ## Requirements
 
 - Java 17+
-- Spring Boot 3+
+- Spring Boot 4.2.x (Servlet 6.1+)
 - Database: MySQL, H2, or PostgreSQL
 
 ## Add Dependency
+
+Build and install the snapshot in your local Maven repository with `./mvnw install` (`.\mvnw.cmd install` on Windows).
 
 ```xml
 <dependency>
   <groupId>io.github.babyblue94520</groupId>
   <artifactId>sync-session</artifactId>
-  <version>3.0.0-RELEASE</version>
+  <version>4.0.0-RELEASE</version>
 </dependency>
 ```
 
