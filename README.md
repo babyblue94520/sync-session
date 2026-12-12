@@ -27,13 +27,18 @@ This prevents an internal service-to-service protocol from becoming an implicit 
 
 ## Requirements
 
-- Java 17+
-- Spring Boot 4.2.x (Servlet 6.1+)
+| Minimum Java version | Spring Boot version used to build | `sync-session` versions |
+| --- | --- | --- |
+| 17 | 4.2.0 | `4.0.0-RELEASE` |
+| 17 | 3.0.0 | `2.0.0-RELEASE`, `2.0.1-RELEASE`, `3.0.0-RELEASE`, `3.1.0-RELEASE` |
+| 11 | 2.5.6 | `1.0.0-RELEASE`, `1.1.0-RELEASE`, `1.2.0-RELEASE` |
+
+- Sync Session 4.0.0 requires Servlet 6.1+.
 - Database: MySQL, H2, or PostgreSQL
 
 ## Add Dependency
 
-Build and install the snapshot in your local Maven repository with `./mvnw install` (`.\mvnw.cmd install` on Windows).
+Choose the dependency version for your application's Java and Spring Boot stack using the table above. The example uses `4.0.0-RELEASE`. To install the version from this checkout into your local Maven repository, run `./mvnw install` (`.\mvnw.cmd install` on Windows).
 
 ```xml
 <dependency>
