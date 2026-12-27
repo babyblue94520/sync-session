@@ -1,0 +1,48 @@
+name: Release
+
+# Create a tag and a GitHub Release when the POM has a new *-RELEASE version.
+# This does not check Maven Central, so publish there before pushing the version.
+on:
+  push:
+    branches: [master]
+    paths: [pom.xml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout)
+          if [[ "$VERSION" != *-RELEASE ]]; then
+            echo "Skip: $VERSION is not a release version"
+            exit 0
+          fi
+
+          TAG=$(git ls-remote --tags origin "refs/tags/$VERSION")
+          if [ -n "$TAG" ]; then
+            echo "Skip: tag $VERSION already exists"
+            exit 0
+          fi
+
+          cat > notes.md <<EOF
+          \`\`\`xml
+          <dependency>
+            <groupId>io.github.babyblue94520</groupId>
+            <artifactId>sync-session</artifactId>
+            <version>${VERSION}</version>
+          </dependency>
+          \`\`\`
+          EOF
+          gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md --generate-notes
