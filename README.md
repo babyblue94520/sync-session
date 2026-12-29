@@ -175,7 +175,7 @@ public class NatsSyncSessionEventService implements SyncSessionEventService, Ini
 
     private void onMessage(Message message) {
       String payload = new String(message.getData());
-      for (Consumer<String> listener : listeners) {
+      for (Consumer<String> listener : messageListeners) {
         try {
           listener.accept(payload);
         } catch (Exception e) {
@@ -204,6 +204,12 @@ public class NatsSyncSessionEventService implements SyncSessionEventService, Ini
     public boolean isAvailable() {
         // check bus health
         return true;
+    }
+
+    @Override
+    public long getInvalidationVersion() {
+        // AtomicLong incremented by the connection callback on every disconnect
+        return invalidationVersion.get();
     }
 }
 ```
@@ -249,7 +255,11 @@ Your `SyncSessionEventService` implementation should:
 - publish raw event bodies to a shared topic, subject, or channel
 - subscribe once and forward every message back to Sync Session
 - return `false` from `isAvailable()` when the bus is unhealthy
-- avoid silently dropping messages
+- increment `getInvalidationVersion()` whenever events may have been missed, before `isAvailable()` returns `true` again
+- after a reconnect, report the bus as available only once the subscription is active again. For NATS that is the `RESUBSCRIBED` event, because `RECONNECTED` comes earlier and events in between are lost
+- detect silent connection loss quickly, for example with a short NATS ping interval. Until it is noticed, this instance keeps serving its cached sessions
+- deliver events back to the sending instance too, because it ignores the next `CLEAR` for a session it has just updated
+- throw from `send()` when an event cannot be sent, and avoid silently dropping messages
 
 ### If the event bus is unavailable
 
@@ -257,7 +267,12 @@ When `isAvailable()` returns `false`:
 
 - local cache is not trusted for reads
 - `find(id)` reads directly from the shared store
+- access times are still flushed to the store by the batch job, so active sessions do not expire
 - correctness is preferred over cache speed
+
+After recovery, sessions cached before the outage are reloaded from the shared store on their next read, keeping the latest local access time.
+`getInvalidationVersion()` is optional and defaults to `0`. Without it, an outage is only noticed if this instance calls `isAvailable()` while the bus is down, for example through a request or a metrics scrape.
+Events that this instance fails to publish are not resent, so other instances that stayed connected can keep an older copy.
 
 ## Session Cache Metrics
 
@@ -377,7 +392,7 @@ sync-session:
 - `sync-session.store`: `DataSource` or `Local`
 - `sync-session.timeout`: session timeout
 - `sync-session.clazz`: custom session class, must extend `SyncSession`
-- `sync-session.batch-job-delay`: background cleanup/update interval
+- `sync-session.batch-job-delay`: background cleanup/update interval, at least 10 seconds but never more than a quarter of `timeout`
 - `sync-session.max-retry-insert`: retry count when generated session id collides
 
 ### `ds` properties
@@ -398,11 +413,15 @@ sync-session:
 - session attributes are stored from your custom `SyncSession` subclass
 - configure the subclass with `sync-session.clazz`
 - if you add custom setters, call `setAsChanged()` when the session content changes
+- a stored session whose attributes no longer fit this class is logged as an error and treated as not logged in, so keep field types compatible when upgrading
+- `setMaxInactiveInterval()` overrides `timeout` for one session and is stored with it. Keep it above twice `batch-job-delay`, or another node may delete the session while it is in use
+- `getSession()` returns `null` once the session has been invalidated, also within the same request
+- the session cookie is marked `Secure` when `request.isSecure()` is `true`. Behind a proxy that terminates TLS, configure forwarded headers
 
 ## Schema
 
 When using `DataSource` store, Sync Session initializes the table from the SQL scripts under `src/main/resources/schema`
-using the configured `ds.table-name`.
+using the configured `ds.table-name`. Existing tables are not altered. Session IDs are matched case-sensitively whatever the column collation.
 
 ## Stress Test Reference
 

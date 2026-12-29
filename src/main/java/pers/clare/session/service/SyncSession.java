@@ -1,6 +1,7 @@
 package pers.clare.session.service;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -21,17 +22,20 @@ public class SyncSession extends SyncSessionId implements Serializable {
     transient boolean isNew = false;
 
     @Getter(onMethod_ = @JsonIgnore)
-    transient boolean changed = false;
+    transient volatile boolean changed = false;
 
     @Getter(onMethod_ = @JsonIgnore)
     transient volatile boolean valid = true;
+
+    // Cache version in effect before this copy was read from the store.
+    @Getter(AccessLevel.NONE)
+    transient volatile long cacheVersion;
 
     @Getter(onMethod_ = @JsonIgnore)
     @Setter
     long createTime;
 
     @Getter(onMethod_ = @JsonIgnore)
-    @Setter
     long maxInactiveInterval;
 
     @Getter(onMethod_ = @JsonIgnore)
@@ -65,6 +69,11 @@ public class SyncSession extends SyncSessionId implements Serializable {
     public void setAsUpdated() {
         this.isNew = false;
         this.changed = false;
+    }
+
+    public void setMaxInactiveInterval(long maxInactiveInterval) {
+        this.maxInactiveInterval = maxInactiveInterval;
+        this.setAsChanged();
     }
 
     public void setUsername(String username) {

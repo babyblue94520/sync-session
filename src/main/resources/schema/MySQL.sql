@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS {tableName}
 (
-    id                    varchar(36) CHARACTER SET utf8mb4 NOT NULL,
+    id                    varchar(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     create_time           bigint(13) NULL DEFAULT 0,
     max_inactive_interval bigint(13) NULL DEFAULT 0,
     last_access_time      bigint(13) NULL DEFAULT 0,

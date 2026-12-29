@@ -9,6 +9,8 @@ import pers.clare.session.store.SQL;
 
 import javax.sql.DataSource;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
@@ -18,23 +20,19 @@ public class DataSourceSchemaUtil {
 
     public static void init(@NonNull DataSource dataSource, String tableName) throws SQLException, IOException {
         ResourceDatabasePopulator populator = new ResourceDatabasePopulator();
-        ClassPathResource resource = null;
         try (Connection connection = dataSource.getConnection()) {
             DatabaseMetaData databaseMetaData = connection.getMetaData();
-            resource = new ClassPathResource("schema/" + databaseMetaData.getDatabaseProductName() + ".sql");
+            ClassPathResource resource = new ClassPathResource("schema/" + databaseMetaData.getDatabaseProductName() + ".sql");
+            String sql;
+            try (InputStream in = resource.getInputStream()) {
+                sql = SQL.get(new String(in.readAllBytes(), StandardCharsets.UTF_8), tableName);
+            }
 
-            String sql = new String(resource.getInputStream().readAllBytes());
-            sql = SQL.get(sql, tableName);
-
-            populator.addScript(new ByteArrayResource(sql.getBytes()));
+            populator.addScript(new ByteArrayResource(sql.getBytes(StandardCharsets.UTF_8)));
             populator.setContinueOnError(true);
             populator.populate(connection);
             if (!connection.getAutoCommit()) {
                 connection.commit();
-            }
-        } finally {
-            if (resource != null) {
-                resource.getInputStream().close();
             }
         }
     }

@@ -16,17 +16,33 @@ import pers.clare.session.util.SessionUtil;
 import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 @Slf4j
 public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionInvalidateServiceImpl<T> implements SyncSessionService<T>, InitializingBean, DisposableBean {
 
+    // Older than every version, so a session marked with it is reloaded before use.
+    private static final long CACHE_UNAVAILABLE = -1;
+
+    // IDs come from clients, so limit how many unknown ones are remembered.
+    static final int MAX_MISSING_SESSIONS = 100_000;
+
+    private static final int MAX_MISSING_ID_LENGTH = 36;
+
     protected final ConcurrentMap<String, T> sessions = new ConcurrentHashMap<>();
     protected final ConcurrentMap<String, Long> missingSessionCacheMap = new ConcurrentHashMap<>();
     protected final ConcurrentMap<String, Long> clearEventEchoGuardMap = new ConcurrentHashMap<>();
     protected final ConcurrentMap<String, Long> invalidateEventEchoGuardMap = new ConcurrentHashMap<>();
+
+    // Counts observed outages, for event services that do not report an invalidation version.
+    private final AtomicLong outageVersion = new AtomicLong();
+
+    // Cache version the clear echo guards belong to.
+    private volatile long clearEchoGuardVersion;
 
     private final SessionMetricsCollector metrics = new SessionMetricsCollector(this::isCacheAvailable);
 
@@ -55,6 +71,8 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
         if (delay < 10000) {
             delay = 10000;
         }
+        // Access times must reach the store well before other nodes consider the session expired.
+        delay = Math.min(delay, Math.max(maxInactiveInterval / 4, 1000));
         // check session status scheduler
         executor = Executors.newScheduledThreadPool(1);
         executor.scheduleWithFixedDelay(this::batchJob, delay, delay, TimeUnit.MILLISECONDS);
@@ -77,11 +95,24 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
     }
 
     private boolean isCacheAvailable() {
-        return sessionEventService == null || sessionEventService.isAvailable();
+        return cacheVersion() != CACHE_UNAVAILABLE;
     }
 
+    /**
+     * Events may have been missed between two different versions, so sessions cached under
+     * an older version must be reloaded before use.
+     */
+    private long cacheVersion() {
+        if (sessionEventService == null) return 0;
+        if (!sessionEventService.isAvailable()) {
+            outageVersion.incrementAndGet();
+            return CACHE_UNAVAILABLE;
+        }
+        return sessionEventService.getInvalidationVersion() + outageVersion.get();
+    }
+
+    // Only for sessions not cached yet, or a concurrent invalidation would be undone.
     private void init(T session) {
-        if (session == null) return;
         session.valid = true;
         session.service = this;
     }
@@ -99,34 +130,68 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
             return null;
         }
         T session;
-        if (isCacheAvailable()) {
-            session = findFromLocal(id);
+        long version = cacheVersion();
+        if (version != CACHE_UNAVAILABLE) {
+            session = findFromLocal(id, version);
             if (session == null) {
                 metrics.recordMiss();
-                session = sessions.computeIfAbsent(id, this::findFromStore);
+                // Load inside compute so a concurrent clear waits and then outdates what was loaded.
+                session = sessions.compute(id, (key, cached) -> {
+                    if (isInvalidated(key)) return cached;
+                    if (cached != null && cached.valid && cached.cacheVersion >= version) return cached;
+                    return toCache(findFromStore(key), cached, version);
+                });
             } else {
                 metrics.recordHit();
             }
         } else {
             metrics.recordMiss();
-            session = findFromStore(id);
+            T stored = findFromStore(id);
+            // Never served from the cache, only kept so batchUpdate can flush its access time.
+            session = sessions.compute(id, (key, cached) -> isInvalidated(key) ? cached : toCache(stored, cached, version));
         }
         if (session == null) {
-            missingSessionCacheMap.put(id, System.currentTimeMillis());
-        } else {
-            init(session);
+            if (id.length() <= MAX_MISSING_ID_LENGTH && missingSessionCacheMap.size() < MAX_MISSING_SESSIONS) {
+                missingSessionCacheMap.put(id, System.currentTimeMillis());
+            }
         }
         return session;
     }
 
-    private T findFromLocal(String id) {
-        T session = sessions.get(id);
+    /**
+     * The row may still be readable while the session is being invalidated. The ID is recorded before the
+     * cached copy is removed, so checking it inside compute never caches the session again.
+     */
+    private boolean isInvalidated(String id) {
+        return missingSessionCacheMap.containsKey(id);
+    }
+
+    private T toCache(T session, T outdated, long version) {
         if (session == null) return null;
         init(session);
-        if (session.valid && (session.lastAccessTime + session.maxInactiveInterval) > System.currentTimeMillis()) {
+        session.cacheVersion = version;
+        // The outdated copy may hold an access time that has not been flushed yet.
+        if (outdated != null && outdated.lastAccessTime > session.lastAccessTime) {
+            session.lastAccessTime = outdated.lastAccessTime;
+        }
+        return session;
+    }
+
+    /**
+     * Keeps the cached copy until the next lookup reloads it, because its access time may not be flushed yet.
+     */
+    private T outdate(T cached) {
+        cached.cacheVersion = CACHE_UNAVAILABLE;
+        return cached;
+    }
+
+    private T findFromLocal(String id, long version) {
+        T session = sessions.get(id);
+        if (session == null || !session.valid || session.cacheVersion < version) return null;
+        if ((session.lastAccessTime + session.maxInactiveInterval) > System.currentTimeMillis()) {
             return session;
         }
-        sessions.remove(id);
+        sessions.remove(id, session);
         return null;
     }
 
@@ -149,6 +214,7 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
             session.userAgent = userAgent;
             session.ip = ip;
 
+            session.cacheVersion = cacheVersion();
             session.id = SessionUtil.generateId();
             init(session);
             sessions.put(session.id, session);
@@ -161,19 +227,33 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
 
     public void refresh(T session) {
         if (session == null) return;
+        // Requests share the session, so save one at a time or an older snapshot could be written last.
+        synchronized (session) {
+            if (!session.isNew && !session.changed) return;
+            // Reset before saving, so a change made meanwhile stays pending.
+            session.changed = false;
+            try {
+                save(session);
+            } catch (RuntimeException | Error e) {
+                session.changed = true;
+                throw e;
+            }
+        }
+    }
+
+    private void save(T session) {
         if (session.isNew) {
             doInsert(session, 0);
+            session.isNew = false;
             metrics.recordRefresh();
-            session.setAsUpdated();
-        } else if (session.changed) {
-            int count = store.update(session);
-            if (count > 0) {
-                metrics.recordRefresh();
-                clearEvent(session.id);
-                session.setAsUpdated();
-            } else {
-                invalidateHandle(session.id);
-            }
+        } else if (store.update(session) > 0) {
+            metrics.recordRefresh();
+            // This node ignores its own clear event, so outdate a different, older cached copy here.
+            sessions.computeIfPresent(session.id, (id, cached) -> cached == session ? cached : outdate(cached));
+            clearEvent(session.id);
+        } else {
+            session.valid = false;
+            invalidateHandle(session.id);
         }
     }
 
@@ -243,7 +323,8 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
         try {
             batchJob(now);
             success = true;
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // Anything thrown from here would cancel the schedule.
             log.error(e.getMessage(), e);
         } finally {
             metrics.completeJob(System.currentTimeMillis(), success);
@@ -291,7 +372,7 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
         for (var entry : sessions.entrySet()) {
             T session = entry.getValue();
             if ((session.lastAccessTime + session.maxInactiveInterval) <= now) {
-                sessions.remove(session.id);
+                sessions.remove(entry.getKey(), session);
             }
         }
         return store.deleteAllInvalidate(now);
@@ -302,17 +383,18 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
         if (originSize == 0) return originSize;
 
         List<T> updates = new ArrayList<>(originSize);
-        long needUpdateTime = now - updateInterval;
         for (var entry : sessions.entrySet()) {
             T session = entry.getValue();
             long lastAccessTime = session.lastAccessTime;
             if ((lastAccessTime + session.maxInactiveInterval) <= now) continue;
             if (lastAccessTime == session.lastUpdateAccessTime) continue;
-            if (session.lastUpdateAccessTime <= needUpdateTime) {
+            if (session.lastUpdateAccessTime <= now - Math.min(updateInterval, session.maxInactiveInterval / 2)) {
                 updates.add(session);
             }
         }
 
+        // Nodes flushing the same sessions must lock the rows in the same order, or they can deadlock.
+        updates.sort(Comparator.comparing(SyncSession::getId));
         int[] counts = store.updateLastAccessTime(updates);
         return processUpdateResults(updates, counts);
     }
@@ -351,14 +433,25 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
 
     private void publishEvent(String type, String id) {
         if (sessionEventService == null) return;
+        ConcurrentMap<String, Long> echoGuardMap;
         if (type.equals(EventType.INVALIDATE)) {
-            invalidateEventEchoGuardMap.put(id, System.currentTimeMillis());
+            echoGuardMap = invalidateEventEchoGuardMap;
+            echoGuardMap.put(id, System.currentTimeMillis());
         } else if (type.equals(EventType.CLEAR)) {
-            clearEventEchoGuardMap.put(id, System.currentTimeMillis());
+            echoGuardMap = clearEventEchoGuardMap;
+            if (dropOutdatedClearEchoGuards() != CACHE_UNAVAILABLE) {
+                echoGuardMap.put(id, System.currentTimeMillis());
+            }
         } else {
             return;
         }
-        sessionEventService.send(type + SPLIT + id);
+        try {
+            sessionEventService.send(type + SPLIT + id);
+        } catch (RuntimeException | Error e) {
+            // No echo will come back, so do not ignore another node's next event.
+            echoGuardMap.remove(id);
+            throw e;
+        }
     }
 
     private void eventHandler(String body) {
@@ -371,13 +464,26 @@ public class SyncSessionServiceImpl<T extends SyncSession> extends SyncSessionIn
             if (invalidateEventEchoGuardMap.remove(id) != null) return;
             invalidateHandle(id);
         } else if (type.equals(EventType.CLEAR)) {
+            dropOutdatedClearEchoGuards();
             if (clearEventEchoGuardMap.remove(id) != null) return;
             clearHandle(id);
         }
     }
 
+    /**
+     * An echo lost in an outage would leave its guard behind to swallow another node's clear event.
+     */
+    private long dropOutdatedClearEchoGuards() {
+        long version = cacheVersion();
+        if (version != clearEchoGuardVersion) {
+            clearEventEchoGuardMap.clear();
+            clearEchoGuardVersion = version;
+        }
+        return version;
+    }
+
     private void clearHandle(String id) {
-        sessions.remove(id);
+        sessions.computeIfPresent(id, (key, cached) -> outdate(cached));
         metrics.recordClear();
     }
 
