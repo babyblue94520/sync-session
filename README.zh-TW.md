@@ -182,7 +182,7 @@ public class NatsSyncSessionEventService implements SyncSessionEventService, Ini
 
     private void onMessage(Message message) {
       String payload = new String(message.getData());
-      for (Consumer<String> listener : listeners) {
+      for (Consumer<String> listener : messageListeners) {
         try {
           listener.accept(payload);
         } catch (Exception e) {
@@ -211,6 +211,12 @@ public class NatsSyncSessionEventService implements SyncSessionEventService, Ini
     public boolean isAvailable() {
         // check bus health
         return true;
+    }
+
+    @Override
+    public long getInvalidationVersion() {
+        // 由連線回呼在每次斷線時遞增的 AtomicLong
+        return invalidationVersion.get();
     }
 }
 ```
@@ -256,7 +262,11 @@ sequenceDiagram
 - 把原始 event body 發送到共享 topic、subject 或 channel
 - 只訂閱一次，並把每筆訊息轉回 Sync Session
 - 當 event bus 不健康時，`isAvailable()` 回傳 `false`
-- 不要靜默丟失訊息
+- 可能漏掉事件時遞增 `getInvalidationVersion()`，並在 `isAvailable()` 恢復為 `true` 之前完成
+- 重新連線後，要等訂閱恢復才能回報可用。以 NATS 為例應等 `RESUBSCRIBED` 事件，因為 `RECONNECTED` 較早觸發，兩者之間的事件會遺失
+- 盡快偵測無聲中斷的連線，例如縮短 NATS 的 ping 間隔。在發現之前，本實例仍會使用快取的 Session
+- 事件也要回送給發送的實例，因為它更新 Session 後會忽略該 Session 的下一則 `CLEAR`
+- 無法送出時由 `send()` 拋出例外，不要靜默丟失訊息
 
 ### Event bus 不可用時
 
@@ -264,7 +274,12 @@ sequenceDiagram
 
 - 本地快取不再被信任用於讀取
 - `find(id)` 會直接查共享 store
+- 最後存取時間仍由批次工作寫回 store，使用中的 Session 不會因此過期
 - 系統優先保證正確性，而不是快取速度
+
+恢復後，中斷前快取的 Session 會在下次讀取時從共享 store 重新載入，並保留本機較新的存取時間。
+`getInvalidationVersion()` 可不實作，預設為 `0`。此時只有在中斷期間呼叫過 `isAvailable()`（例如有請求或抓取指標），本實例才會發現曾經中斷。
+本實例未能送出的事件不會重送，因此仍保持連線的其他實例可能繼續使用較舊的內容。
 
 ## Session 快取指標
 
@@ -338,7 +353,7 @@ sync-session:
 - `sync-session.store`：`DataSource` 或 `Local`
 - `sync-session.timeout`：session timeout
 - `sync-session.clazz`：自訂 session class，必須繼承 `SyncSession`
-- `sync-session.batch-job-delay`：背景清理與更新週期
+- `sync-session.batch-job-delay`：背景清理與更新週期，最短 10 秒，但不超過 `timeout` 的四分之一
 - `sync-session.max-retry-insert`：session id 衝突時的重試次數
 
 ### `ds` 參數
@@ -359,10 +374,14 @@ sync-session:
 - 自訂欄位會存放在你的 `SyncSession` 子類別中
 - 需透過 `sync-session.clazz` 指定自訂子類別
 - 如果自訂 setter 會改變 session 內容，記得呼叫 `setAsChanged()`
+- 儲存的屬性與此類別不相容時，會記錄錯誤並將該 session 視為未登入，因此升版時請保持欄位型別相容
+- `setMaxInactiveInterval()` 可為單一 Session 覆寫 `timeout`，並會一併儲存。設定值應大於 `batch-job-delay` 的兩倍，否則使用中的 Session 可能被其他節點刪除
+- Session 失效後，同一請求內的 `getSession()` 也會回傳 `null`
+- `request.isSecure()` 為 `true` 時，Session Cookie 會加上 `Secure`。若由代理終止 TLS，請設定轉送標頭
 
 ## Schema
 
-使用 `DataSource` store 時，會依 `src/main/resources/schema` 下的 SQL 與 `ds.table-name` 自動初始化資料表。
+使用 `DataSource` store 時，會依 `src/main/resources/schema` 下的 SQL 與 `ds.table-name` 自動初始化資料表。既有資料表不會被修改。無論欄位 collation 為何，Session ID 一律區分大小寫。
 
 ## 壓力測試參考
 

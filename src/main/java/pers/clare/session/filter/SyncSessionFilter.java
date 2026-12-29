@@ -1,5 +1,6 @@
 package pers.clare.session.filter;
 
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -21,6 +22,8 @@ import java.io.IOException;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class SyncSessionFilter extends OncePerRequestFilter {
 
+    private static final String CONTEXT_ATTRIBUTE = SyncSessionFilter.class.getName() + ".CONTEXT";
+
     @Setter(onMethod = @__(@Autowired))
     private SyncSessionService<?> syncSessionService;
 
@@ -31,8 +34,7 @@ public class SyncSessionFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
 
-        @SuppressWarnings("unused")
-        SyncSessionRequestContext<?> sessionContext = SyncSessionRequestContextHolder.init(request, response, syncSessionService, sessionIdTransportService);
+        SyncSessionRequestContext<?> sessionContext = initContext(request, response);
 
         var responseWrapper = new CommitAwareResponseWrapper(response, sessionContext);
         try {
@@ -45,6 +47,24 @@ public class SyncSessionFilter extends OncePerRequestFilter {
         } finally {
             SyncSessionRequestContextHolder.clear();
         }
+    }
+
+    /**
+     * The filter runs again for the async and error dispatches of a request.
+     */
+    private SyncSessionRequestContext<?> initContext(HttpServletRequest request, HttpServletResponse response) {
+        var previous = (SyncSessionRequestContext<?>) request.getAttribute(CONTEXT_ATTRIBUTE);
+        if (previous != null && request.getDispatcherType() == DispatcherType.ASYNC) {
+            // Same request, so keep its session, which the client may not have received yet.
+            SyncSessionRequestContextHolder.set(previous);
+            return previous;
+        }
+        var context = SyncSessionRequestContextHolder.init(request, response, syncSessionService, sessionIdTransportService);
+        if (previous != null) {
+            context.setPing(previous.isPing());
+        }
+        request.setAttribute(CONTEXT_ATTRIBUTE, context);
+        return context;
     }
 
     @Override

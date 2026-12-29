@@ -80,7 +80,7 @@ public class SyncSessionLocalStore<T extends SyncSession> implements SyncSession
         if (session == null) {
             return null;
         }
-        if (session.getLastAccessTime() + session.getMaxInactiveInterval() < time) {
+        if (session.getLastAccessTime() + session.getMaxInactiveInterval() <= time) {
             sessionMap.remove(id);
             return null;
         }
@@ -124,11 +124,8 @@ public class SyncSessionLocalStore<T extends SyncSession> implements SyncSession
 
     public int update(T session) {
         if (session == null) return 0;
-        if (sessionMap.containsKey(session.getId())) {
-            sessionMap.put(session.getId(), session);
-            return 1;
-        }
-        return 0;
+        // Atomic, so a session deleted meanwhile is not added again.
+        return sessionMap.replace(session.getId(), session) == null ? 0 : 1;
     }
 
     public int delete(String id) {

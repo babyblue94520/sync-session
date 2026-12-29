@@ -38,7 +38,7 @@ public class DefaultSessionIdTransportService implements SessionIdTransportServi
                     .httpOnly(true)
                     .path("/"));
         } else if (Objects.equals(properties.getMode(), SessionMode.Header)) {
-            response.addHeader(name, sessionId);
+            response.setHeader(name, sessionId);
         }
     }
 
@@ -51,7 +51,7 @@ public class DefaultSessionIdTransportService implements SessionIdTransportServi
                     .maxAge(0)
                     .path("/"));
         } else if (Objects.equals(properties.getMode(), SessionMode.Header)) {
-            response.addHeader(name, "");
+            response.setHeader(name, "");
         }
     }
 
@@ -80,6 +80,8 @@ public class DefaultSessionIdTransportService implements SessionIdTransportServi
             cookieBuilder
                     .secure(true)
                     .sameSite("none");
+        } else if (request.isSecure()) {
+            cookieBuilder.secure(true);
         }
         response.addHeader(HttpHeaders.SET_COOKIE, cookieBuilder.build().toString());
     }

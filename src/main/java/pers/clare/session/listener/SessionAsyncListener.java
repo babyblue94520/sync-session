@@ -14,7 +14,7 @@ public class SessionAsyncListener implements AsyncListener {
     @Override
     public void onComplete(AsyncEvent asyncEvent) {
         if (sessionContext == null) return;
-        sessionContext.refreshSession();
+        sessionContext.saveSession();
         sessionContext = null;
     }
 

@@ -56,6 +56,13 @@ public class SyncSessionRequestContext<T extends SyncSession> {
 
     private Cookie sessionCookie;
 
+    private boolean sessionIdWritten;
+
+    private boolean sessionIdCleared;
+
+    private boolean saved;
+
+    @Getter
     @Setter
     private boolean ping = false;
 
@@ -87,6 +94,19 @@ public class SyncSessionRequestContext<T extends SyncSession> {
         sessionService.invalidate(session);
     }
 
+    /**
+     * Saves the session before the response is committed. Later calls for the same request,
+     * also from another dispatch, only apply what changed in between.
+     */
+    public void saveSession() {
+        if (saved) {
+            refreshPendingSession();
+        } else {
+            saved = true;
+            refreshSession();
+        }
+    }
+
     public void refreshSession() {
         if (currentSession == null)
             getSession();
@@ -95,7 +115,8 @@ public class SyncSessionRequestContext<T extends SyncSession> {
 
         if (currentSession.isValid()) {
             boolean isNewSession = currentSession.isNew();
-            if (!ping) {
+            // A slow request may finish after newer ones, so never move the access time back.
+            if (!ping && accessTime > currentSession.getLastAccessTime()) {
                 currentSession.setLastAccessTime(accessTime);
             }
             sessionService.refresh(currentSession);
@@ -104,9 +125,35 @@ public class SyncSessionRequestContext<T extends SyncSession> {
                 return;
             }
             if (isNewSession) {
-                sessionIdTransportService.write(request, response, currentSession.getId());
+                writeSessionId();
             }
         } else {
+            removeSession();
+        }
+    }
+
+    /**
+     * Applies session changes made after {@link #refreshSession()} already ran for this request.
+     */
+    public void refreshPendingSession() {
+        if (currentSession == null) return;
+        if (!currentSession.isValid()) {
+            if (!sessionIdCleared && !response.isCommitted()) removeSession();
+        } else if (currentSession.isNew()) {
+            // The client can no longer receive the ID once the response is committed.
+            if (!response.isCommitted()) refreshSession();
+        } else if (currentSession.isChanged()) {
+            refreshSession();
+        }
+    }
+
+    /**
+     * Sends the session ID again after the response headers were reset.
+     */
+    public void restoreSessionId() {
+        if (sessionIdWritten) {
+            writeSessionId();
+        } else if (sessionIdCleared) {
             removeSession();
         }
     }
@@ -119,8 +166,7 @@ public class SyncSessionRequestContext<T extends SyncSession> {
         if (currentSession != null && currentSession.isValid()) {
             return currentSession;
         }
-        getSessionId(auto);
-        return currentSession;
+        return getSessionId(auto) == null ? null : currentSession;
     }
 
     public String getSessionId() {
@@ -235,6 +281,8 @@ public class SyncSessionRequestContext<T extends SyncSession> {
             cookieBuilder
                     .secure(true)
                     .sameSite("none");
+        } else if (request.isSecure()) {
+            cookieBuilder.secure(true);
         }
         response.addHeader(HttpHeaders.SET_COOKIE, cookieBuilder.build().toString());
     }
@@ -254,8 +302,16 @@ public class SyncSessionRequestContext<T extends SyncSession> {
         return timeout < 0 ? 0 : timeout;
     }
 
+    private void writeSessionId() {
+        sessionIdTransportService.write(request, response, currentSession.getId());
+        sessionIdWritten = true;
+        sessionIdCleared = false;
+    }
+
     protected void removeSession() {
         sessionIdTransportService.clear(request, response);
+        sessionIdWritten = false;
+        sessionIdCleared = true;
     }
 
 }

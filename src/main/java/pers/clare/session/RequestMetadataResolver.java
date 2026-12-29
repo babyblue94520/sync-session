@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static java.util.Locale.*;
 
@@ -14,7 +15,8 @@ import static java.util.Locale.*;
 @UtilityClass
 public class RequestMetadataResolver {
 
-    private static final ConcurrentMap<String, String> ipHeaderNameMap = new ConcurrentHashMap<>();
+    // Checked in this order.
+    private static final List<String> ipHeaderNames = new CopyOnWriteArrayList<>();
 
     private static final ConcurrentMap<String, Locale> supportLocaleMap = new ConcurrentHashMap<>();
 
@@ -30,15 +32,17 @@ public class RequestMetadataResolver {
         defaultLocale = locale;
     }
 
-    public static void addIpHeader(String... names) {
+    public static synchronized void addIpHeader(String... names) {
         for (String name : names) {
-            ipHeaderNameMap.put(name, name);
+            if (ipHeaderNames.stream().noneMatch(name::equalsIgnoreCase)) {
+                ipHeaderNames.add(name);
+            }
         }
     }
 
-    public static void removeIpHeader(String... names) {
+    public static synchronized void removeIpHeader(String... names) {
         for (String name : names) {
-            ipHeaderNameMap.remove(name, name);
+            ipHeaderNames.removeIf(name::equalsIgnoreCase);
         }
     }
 
@@ -78,7 +82,8 @@ public class RequestMetadataResolver {
                     if (locale != null) return locale;
                 }
             } catch (Exception e) {
-                log.error(e.getMessage(), e);
+                // Sent by the client, so not an error of this application.
+                log.debug("Invalid Accept-Language: {}", e.getMessage());
             }
         }
         return defaultLocale;
@@ -86,7 +91,7 @@ public class RequestMetadataResolver {
 
     public static String getClientIp(HttpServletRequest request) {
         String clientIp;
-        for (String name : ipHeaderNameMap.keySet()) {
+        for (String name : ipHeaderNames) {
             clientIp = getFirstIp(request.getHeader(name));
             if (clientIp != null) {
                 return clientIp;
@@ -96,18 +101,12 @@ public class RequestMetadataResolver {
     }
 
     public static String getFirstIp(String clientIp) {
-        if (clientIp == null || clientIp.isEmpty() || "unknown".equalsIgnoreCase(clientIp)) {
-            return null;
+        if (clientIp == null) return null;
+        for (String value : clientIp.split(",")) {
+            String ip = value.trim();
+            if (!ip.isEmpty() && !"unknown".equalsIgnoreCase(ip)) return ip;
         }
-        char[] cs = clientIp.toCharArray();
-        char c;
-        for (int i = 0, l = cs.length; i < l; i++) {
-            c = cs[i];
-            if (c == ',') {
-                return new String(cs, 0, i);
-            }
-        }
-        return clientIp;
+        return null;
     }
 
     public static Map<String, String> convert(Map<String, String[]> map) {

@@ -14,9 +14,12 @@ import java.util.Objects;
 
 public class CommitAwareResponseWrapper extends HttpServletResponseWrapper {
 
+    // Upper bound, so the session is always saved before the characters can commit the response.
+    private static final int MAX_BYTES_PER_CHAR = 4;
+
     private final SyncSessionRequestContext<?> sessionContext;
-    private boolean invoked = false;
     private long bytesWritten;
+    private long contentLength = -1;
 
     private PrintWriter writer;
     private ServletOutputStream outputStream;
@@ -28,18 +31,15 @@ public class CommitAwareResponseWrapper extends HttpServletResponseWrapper {
     }
 
     private void beforeCommit() {
-        if (!invoked) {
-            invoked = true;
-            sessionContext.refreshSession();
-        }
+        sessionContext.saveSession();
     }
 
     public void refreshSessionIfNecessary() {
         beforeCommit();
     }
 
-    private void beforeWrite(int length) {
-        if (invoked || length == 0) {
+    private void beforeWrite(long length) {
+        if (length <= 0) {
             return;
         }
         bytesWritten += length;
@@ -50,6 +50,9 @@ public class CommitAwareResponseWrapper extends HttpServletResponseWrapper {
     }
 
     private long contentLength() {
+        if (contentLength >= 0) {
+            return contentLength;
+        }
         String header = getHeader(HttpHeaders.CONTENT_LENGTH);
         if (header != null) {
             try {
@@ -64,6 +67,63 @@ public class CommitAwareResponseWrapper extends HttpServletResponseWrapper {
         return Long.MAX_VALUE;
     }
 
+    /**
+     * Older Tomcat 10.1 versions do not return the length from {@link #getHeader(String)}.
+     */
+    private void beforeContentLength(long length) {
+        contentLength = length;
+        // The response also counts as committed when the length matches what was already written.
+        if (length > 0 && bytesWritten >= length) {
+            beforeCommit();
+        }
+    }
+
+    private void beforeHeader(String name, String value) {
+        if (HttpHeaders.CONTENT_LENGTH.equalsIgnoreCase(name)) {
+            try {
+                beforeContentLength(Long.parseLong(value));
+            } catch (NumberFormatException ignored) {
+                // An invalid length does not provide a commit boundary.
+            }
+        }
+    }
+
+    @Override
+    public void setContentLength(int length) {
+        beforeContentLength(length);
+        super.setContentLength(length);
+    }
+
+    @Override
+    public void setContentLengthLong(long length) {
+        beforeContentLength(length);
+        super.setContentLengthLong(length);
+    }
+
+    @Override
+    public void setHeader(String name, String value) {
+        beforeHeader(name, value);
+        super.setHeader(name, value);
+    }
+
+    @Override
+    public void addHeader(String name, String value) {
+        beforeHeader(name, value);
+        super.addHeader(name, value);
+    }
+
+    @Override
+    public void setIntHeader(String name, int value) {
+        beforeHeader(name, String.valueOf(value));
+        super.setIntHeader(name, value);
+    }
+
+    @Override
+    public void addIntHeader(String name, int value) {
+        beforeHeader(name, String.valueOf(value));
+        super.addIntHeader(name, value);
+    }
+
     @Override
     public void resetBuffer() {
         super.resetBuffer();
@@ -74,6 +134,8 @@ public class CommitAwareResponseWrapper extends HttpServletResponseWrapper {
     public void reset() {
         super.reset();
         bytesWritten = 0;
+        contentLength = -1;
+        sessionContext.restoreSessionId();
     }
 
     @Override
@@ -101,9 +163,51 @@ public class CommitAwareResponseWrapper extends HttpServletResponseWrapper {
     }
 
     @Override
+    public void sendRedirect(String location, int sc) throws IOException {
+        beforeCommit();
+        super.sendRedirect(location, sc);
+    }
+
+    @Override
+    public void sendRedirect(String location, boolean clearBuffer) throws IOException {
+        beforeCommit();
+        super.sendRedirect(location, clearBuffer);
+    }
+
+    @Override
+    public void sendRedirect(String location, int sc, boolean clearBuffer) throws IOException {
+        beforeCommit();
+        super.sendRedirect(location, sc, clearBuffer);
+    }
+
+    @Override
     public PrintWriter getWriter() throws IOException {
         if (writer == null) {
             writer = new PrintWriter(super.getWriter()) {
+                @Override
+                public void write(int c) {
+                    beforeWrite(MAX_BYTES_PER_CHAR);
+                    super.write(c);
+                }
+
+                @Override
+                public void write(char[] chars, int offset, int length) {
+                    beforeWrite((long) length * MAX_BYTES_PER_CHAR);
+                    super.write(chars, offset, length);
+                }
+
+                @Override
+                public void write(String text, int offset, int length) {
+                    beforeWrite((long) length * MAX_BYTES_PER_CHAR);
+                    super.write(text, offset, length);
+                }
+
+                @Override
+                public void println() {
+                    beforeWrite((long) System.lineSeparator().length() * MAX_BYTES_PER_CHAR);
+                    super.println();
+                }
+
                 @Override
                 public void flush() {
                     beforeCommit();
