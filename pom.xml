@@ -5,7 +5,7 @@
 
     <groupId>io.github.babyblue94520</groupId>
     <artifactId>sync-session</artifactId>
-    <version>3.1.0-RELEASE</version>
+    <version>3.2.0-RELEASE</version>
     <name>sync-session</name>
     <description>Distributed HTTP session management for Spring Boot applications.</description>
     <packaging>jar</packaging>
