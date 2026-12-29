@@ -2,10 +2,11 @@ name: Release
 
 # Create a tag and a GitHub Release when the POM has a new *-RELEASE version.
 # This does not check Maven Central, so publish there before pushing the version.
+# Keep this file identical on master and the release branches: GITHUB_TOKEN cannot tag
+# a commit whose workflows differ from the default branch.
 on:
   push:
-    branches: [master]
-    paths: [pom.xml]
+    branches: [master, 'release/**']
   workflow_dispatch:
 
 permissions:
@@ -15,10 +16,12 @@ concurrency: release
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Create tag and GitHub Release
         env:
@@ -45,4 +48,10 @@ jobs:
           </dependency>
           \`\`\`
           EOF
-          gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md --generate-notes
+          # Tag the commit that set the version and compare it with the previous version of the same line.
+          TARGET=$(git log -1 --format=%H -- pom.xml)
+          PREVIOUS=$(git describe --tags --abbrev=0 --match '*-RELEASE' "$TARGET")
+          # Only master has the newest line.
+          LATEST=$([ "$GITHUB_REF" = refs/heads/master ] && echo true || echo false)
+          gh release create "$VERSION" --target "$TARGET" --title "$VERSION" --notes-file notes.md \
+            --generate-notes --notes-start-tag "$PREVIOUS" --latest="$LATEST"
